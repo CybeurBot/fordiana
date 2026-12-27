@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>для тебя</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:ui-monospace,Menlo,Consolas,monospace}
+body{display:flex;flex-direction:column;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0);box-sizing:border-box}
+#stage{flex:1;min-height:0;position:relative}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+#glow{filter:blur(7px);opacity:.8}
+#win{margin:0 14px 16px;height:132px;background:#12121a;border:1px solid #262633;border-radius:12px;overflow:hidden;color:#b9b6d3;font-size:11px}
+#bar{padding:8px 12px;border-bottom:1px solid #262633;color:#777}
+pre{margin:0;padding:8px 12px;line-height:17px;font:inherit}
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="glow"></canvas><canvas id="c"></canvas></div>
+<div id="win"><div id="bar">bouquet.js</div><pre id="code"></pre></div>
+<script>
+// Слово, из букв которого собраны цветы
+const WORD = 'любимой диане♥';
+
+const tg = window.Telegram && window.Telegram.WebApp;
+if (tg) { tg.ready(); tg.expand(); }
+
+const stage=document.getElementById('stage'), c=document.getElementById('c'), g=document.getElementById('glow');
+const x=c.getContext('2d'), gx=g.getContext('2d');
+const CELL=4.6;
+let W,H,cols,rows,zbuf,cell;
+function resize(){
+  const d=Math.min(devicePixelRatio||1,2);
+  W=stage.clientWidth; H=stage.clientHeight;
+  c.width=W*d; c.height=H*d; x.setTransform(d,0,0,d,0,0);
+  g.width=W; g.height=H;
+  cols=Math.ceil(W/CELL); rows=Math.ceil(H/CELL);
+  zbuf=new Float32Array(cols*rows); cell=new Array(cols*rows);
+}
+addEventListener('resize',resize); resize();
+
+const norm=a=>{const l=Math.hypot(a[0],a[1],a[2])||1;return [a[0]/l,a[1]/l,a[2]/l]};
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const rnd=()=>Math.random()*2-1;
+
+// Точки букета
+const pts=[];
+function point(o){ o.sx=rnd()*190; o.sy=rnd()*190; o.sz=rnd()*190; pts.push(o); }
+
+// шесть цветков вплотную: [x, y, z, размер, оттенок]
+const heads=[[0,42,0,88,0]];
+for(let i=0;i<5;i++){
+  const a=i/5*Math.PI*2+.3;
+  heads.push([Math.cos(a)*105,14,Math.sin(a)*105,84,[-9,10,-4,14,5][i]]);
+}
+// слои: [лепестков, длина, подъём]
+const LAYERS=[[3,.3,1.15],[4,.48,.8],[5,.72,.42],[5,1,.12]];
+heads.forEach(([hx,hy,hz,R,tone],f)=>{
+  const n=norm([hx*.75,100,hz*.75]), u=norm(cross(n,[0,0,1])), v=cross(n,u);
+  LAYERS.forEach(([k,len,lift],layer)=>{
+    for(let i=0;i<k;i++){
+      const a=i/k*Math.PI*2+layer*.75+f;
+      for(let p=1;p<=24;p++) for(let q=-13;q<=13;q++)
+        point({petal:1,h:[hx,hy,hz],n,u,v,a,R,k,len,lift,layer,s:p/24,w:q/13,tone,shade:(i%2)*9+layer*2});
+    }
+  });
+  // тычинки
+  for(let j=0;j<14;j++){
+    const a=j*2.4, r=Math.sqrt(j/14)*R*.1;
+    point({p:[0,1,2].map(i=>[hx,hy,hz][i]+u[i]*Math.cos(a)*r+v[i]*Math.sin(a)*r+n[i]*R*.34),gold:1,tone:0});
+  }
+});
+function petal(o,bloom){
+  const lift=o.lift+(1-bloom)*(1.5-o.lift);
+  const wide=Math.pow(Math.sin(Math.PI*Math.min(.96,o.s*.93+.03)),.6);
+  const len=o.R*o.len*(.45+.55*bloom);
+  const r=len*o.s;
+  const side=o.w*wide*len*Math.min(.5,1.9/o.k);
+  const up=r*Math.sin(lift*.6)+o.s*o.s*len*lift*.45+o.w*o.w*wide*len*.2;
+  const out=r*Math.cos(lift*.6);
+  const c=Math.cos(o.a), q=Math.sin(o.a);
+  const cu=c*out-q*side, cv=q*out+c*side;
+  const p=[0,1,2].map(i=>o.h[i]+o.u[i]*cu+o.v[i]*cv+o.n[i]*up);
+  const slope=lift*(.45+o.s*.7), bend=o.w*.55;
+  const du=-slope*c+bend*q, dv=-slope*q-bend*c;
+  const nr=[0,1,2].map(i=>o.n[i]+o.u[i]*du+o.v[i]*dv);
+  return [p,nr];
+}
+
+let yaw=0,lastX=null,moved=0,burst=false,scatter=0,start=null;
+c.onpointerdown=e=>{lastX=e.clientX;moved=0};
+c.onpointermove=e=>{if(lastX!==null){const d=e.clientX-lastX;yaw+=d*.01;moved+=Math.abs(d);lastX=e.clientX}};
+c.onpointerup=()=>{if(moved<6)burst=!burst;lastX=null};
+c.onpointercancel=()=>lastX=null;
+
+const source=petal.toString().split('\n');
+const code=document.getElementById('code');
+
+function frame(now){
+  if(start===null)start=now;
+  const t=(now-start)/1000;
+  const b=Math.min(1,t/5), bloom=b*b*(3-2*b);
+  scatter+=((burst?1:0)-scatter)*.05;
+  if(lastX===null)yaw+=.009;
+  zbuf.fill(-1e9); cell.fill(null);
+  const cs=Math.cos(yaw), sn=Math.sin(yaw), k=Math.min(W/340,H/350);
+  const base=345+Math.sin(t*.45)*12;
+  for(let i=0;i<pts.length;i++){
+    const o=pts[i];
+    let p=o.p, nr=o.nr;
+    if(o.petal)[p,nr]=petal(o,bloom);
+    const px=p[0]+o.sx*scatter, py=p[1]+o.sy*scatter, pz=p[2]+o.sz*scatter;
+    const X=px*cs-pz*sn, Z=px*sn+pz*cs;
+    const Y=py*.45-Z*.89, D=Z*.45+py*.89;
+    const col=Math.round((W/2+X*k)/CELL), row=Math.round((H*.59-Y*k)/CELL);
+    if(col<0||row<0||col>=cols||row>=rows)continue;
+    const id=row*cols+col;
+    if(D<=zbuf[id])continue;
+    let light=.6;
+    if(nr){
+      const nx=nr[0]*cs-nr[2]*sn, nz=nr[0]*sn+nr[2]*cs;
+      light=Math.abs(-.35*nx+.55*nr[1]+.76*nz)/(Math.hypot(nr[0],nr[1],nr[2])||1);
+    }
+    zbuf[id]=D;
+    let hue=(base+o.tone+360)%360, sat=92, L=9+Math.pow(light,2)*48;
+    if(o.petal){ L=L*(.3+.7*o.s)+o.s*8+Math.pow(light,9)*40; L+=o.shade-6; if(o.s>.95||Math.abs(o.w)>.9)L+=28; }
+    if(o.green){ hue=145; sat=45; L=17; }
+    if(o.gold){ hue=46; L=65; }
+    cell[id]='hsl('+(hue|0)+','+sat+'%,'+(Math.min(L,94)|0)+'%)';
+  }
+  x.clearRect(0,0,W,H);
+  x.font='bold '+(CELL+2)+'px monospace';
+  for(let id=0;id<cell.length;id++){
+    if(!cell[id])continue;
+    const col=id%cols, row=(id/cols)|0;
+    x.fillStyle=cell[id];
+    x.fillText(WORD[(col+row*3)%WORD.length],col*CELL,row*CELL);
+  }
+  // сердечко над цветами, тоже из слов
+  const beat=1+.08*Math.pow(Math.max(0,Math.sin(t*3.6)),4);
+  const hr=Math.min(W*.14,H*.085)*beat, hy=H*.13, step=CELL*.85;
+  const hn=Math.ceil(hr*1.4/step);
+  const inside=(a,b)=>{const e=a*a+b*b-1;return e*e*e-a*a*b*b*b<=0};
+  x.font='bold '+CELL+'px monospace';
+  for(let j=-hn;j<=hn;j++) for(let i=-hn;i<=hn;i++){
+    const a=i*step/hr, b=-j*step/hr+.12;
+    if(!inside(a,b))continue;
+    const d=step*1.3/hr;
+    const edge=!(inside(a+d,b)&&inside(a-d,b)&&inside(a,b+d)&&inside(a,b-d));
+    const shine=Math.max(0,1-Math.hypot(a+.5,b-.55)*2.2);
+    const L=edge?78:Math.min(94,64-Math.hypot(a+.3,b-.3)*18+shine*55);
+    x.fillStyle='hsl(340,95%,'+(L|0)+'%)';
+    x.fillText(WORD[(i+j*5+700)%WORD.length],W/2+i*step-2,hy+j*step);
+  }
+  gx.clearRect(0,0,W,H); gx.drawImage(c,0,0,W,H);
+  const n=Math.floor(t*2.5)%source.length;
+  code.textContent=[0,1,2,3,4].map(i=>source[(n+i)%source.length]).join('\n');
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
